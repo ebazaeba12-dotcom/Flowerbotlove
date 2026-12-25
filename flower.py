@@ -5,17 +5,12 @@ import math
 
 W, H = 600, 600
 FRAMES = 45
-
-DARK_RED = (110, 0, 25)
-MID_RED = (210, 25, 55)
-BRIGHT_RED = (255, 70, 100)
-PINK = (255, 150, 170)
-GREEN = (45, 120, 55)
+FONT_SIZE = 10
+TEXT = "я тебя люблю"
 
 def load_font(size):
     for p in [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
         "C:/Windows/Fonts/arialbd.ttf",
     ]:
         try:
@@ -24,144 +19,113 @@ def load_font(size):
             continue
     return ImageFont.load_default()
 
-def make_petal(length, width, color, text, font):
-    """Рисует один красивый лепесток с текстом внутри."""
-    s = int(max(length, width) * 1.4)
-    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    cx, cy = s // 2, s // 2
+def norm(v):
+    n = np.linalg.norm(v, axis=-1, keepdims=True)
+    n[n == 0] = 1
+    return v / n
 
-    # Форма лепестка (капля, остриём вверх)
-    pts = []
-    for i in range(100):
-        t = i / 100 * 2 * math.pi
-        # каплевидная форма
-        r_x = width / 2 * math.sin(t) * (0.85 + 0.15 * math.cos(t))
-        r_y = length / 2 * math.cos(t)
-        # сужение к кончику
-        if r_y < 0:
-            r_x *= (1 + r_y / (length / 2)) ** 0.6
-        pts.append((cx + r_x, cy + r_y))
+def dot(a, b):
+    return np.sum(a * b, axis=-1)
 
-    # тень
-    shadow = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    ImageDraw.Draw(shadow).polygon([(x+3, y+4) for x, y in pts], fill=(0, 0, 0, 100))
-    shadow = shadow.filter(ImageFilter.GaussianBlur(4))
-    img.alpha_composite(shadow)
+def shade(normal, light=(-0.45, -0.70, 0.55)):
+    light = np.array(light, dtype=np.float32)
+    diff = np.maximum(0.0, dot(normal, light))
+    rim = (1 - np.abs(normal[..., 1])) ** 2 * 0.35
+    return 0.10 + 0.78 * diff + rim
 
-    # сам лепесток
-    draw.polygon(pts, fill=color + (255,))
-    # светлый блик слева-сверху
-    highlight = [(x - width*0.1, y - length*0.05) for x, y in pts]
-    hl_layer = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    ImageDraw.Draw(hl_layer).polygon(highlight, fill=PINK + (80,))
-    img.alpha_composite(hl_layer.filter(ImageFilter.GaussianBlur(6)))
+def build_flower_points():
+    pts, norms = [], []
+    n_petals = 5
 
-    # контур
-    draw.line(pts + [pts[0]], fill=PINK + (180,), width=2)
+    # --- ЛЕПЕСТКИ (широкие, в форме ложки/капли) ---
+    for p in range(n_petals):
+        ang = 2 * math.pi * p / n_petals
+        ca, sa = math.cos(ang), math.sin(ang)
+        for u in np.linspace(0.15, 1.0, 22):
+            # ширина лепестка: плавно расширяется и сужается к кончику
+            width = math.sin(u * math.pi) * 0.55 + 0.08
+            for v in np.linspace(-1, 1, 9):
+                lx = v * width
+                ly = -u * 1.1
+                # объём: выпуклость вверх и изгиб
+                lz = 0.35 * math.sin(u * math.pi) - 0.20 * (v ** 2) + 0.25 * u
+                # наклон лепестка вниз
+                tilt = 0.75
+                y2 = ly * math.cos(tilt) + lz * math.sin(tilt)
+                z2 = -ly * math.sin(tilt) + lz * math.cos(tilt)
+                # поворот по кругу
+                X = lx * ca - z2 * sa
+                Z = lx * sa + z2 * ca
+                Y = y2
+                pts.append((X, Y, Z))
+                norms.append([X, Y, Z + 0.25])
 
-    # текст внутри лепестка (по центру, вертикально)
-    txt_layer = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    td = ImageDraw.Draw(txt_layer)
-    words = text.split()
-    lines, cur = [], ""
-    for word in words:
-        test = (cur + " " + word).strip()
-        w = td.textbbox((0, 0), test, font=font)[2]
-        if w <= width * 0.72:
-            cur = test
-        else:
-            if cur:
-                lines.append(cur)
-            cur = word
-    if cur:
-        lines.append(cur)
+    # --- ЦЕНТР (бутон) ---
+    for u in np.linspace(0.0, 0.30, 5):
+        for a in np.linspace(0, 2 * math.pi, 10):
+            X, Z = math.cos(a) * u, math.sin(a) * u
+            Y = 0.20 + u * 0.6
+            pts.append((X, Y, Z))
+            norms.append([X, Y, Z + 0.15])
 
-    line_h = font.size + 4
-    total_h = len(lines) * line_h
-    y0 = cy - total_h / 2
-    for i, ln in enumerate(lines):
-        w = td.textbbox((0, 0), ln, font=font)[2]
-        td.text((cx - w/2, y0 + i * line_h), ln, font=font, fill=(255, 235, 240, 235))
-
-    # маска по форме лепестка
-    mask = Image.new("L", (s, s), 0)
-    ImageDraw.Draw(mask).polygon(pts, fill=255)
-    img.paste(txt_layer, (0, 0), mask)
-
-    return img
-
-def draw_frame(frame_idx, total_frames, text):
-    img = Image.new("RGBA", (W, H), (8, 3, 10, 255))
-    cx, cy = W // 2, H // 2 - 20
-
-    progress = min(1.0, frame_idx / (total_frames * 0.75))
-    progress = progress * progress * (3 - 2 * progress)  # smoothstep
-    pulse = 0.5 + 0.5 * math.sin(frame_idx / total_frames * 4 * math.pi)
-
-    draw = ImageDraw.Draw(img)
-
-    # Стебель и листья
-    stem_bottom = H - 30
-    draw.line([(cx, cy + 50), (cx, stem_bottom)], fill=GREEN, width=8)
-    ly = cy + 180
-    draw.ellipse([cx - 65, ly - 18, cx - 5, ly + 18], fill=GREEN)
-    draw.ellipse([cx + 5, ly + 15, cx + 65, ly + 55], fill=GREEN)
-
-    # Свечение фона
-    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    gr = int(170 * progress + 20 * pulse)
-    ImageDraw.Draw(glow).ellipse([cx - gr, cy - gr, cx + gr, cy + gr], fill=(130, 0, 35, 90))
-    glow = glow.filter(ImageFilter.GaussianBlur(35))
-    img = Image.alpha_composite(glow, img)
-    draw = ImageDraw.Draw(img)
-
-    # Лепестки
-    n_petals = 6
-    base_len = 180 * progress + 20
-    base_wid = 95 * progress + 10
-    font_small = load_font(11)
-
-    # задние лепестки (тёмнее и чуть больше)
-    for i in range(n_petals):
-        ang_deg = 360 / n_petals * i + 30
-        petal = make_petal(base_len * 1.05, base_wid * 1.05, DARK_RED, text, font_small)
-        petal = petal.rotate(-ang_deg, expand=True, resample=Image.BICUBIC)
-        offset = 45 * progress
-        rad = math.radians(ang_deg - 90)
-        px = cx + offset * math.cos(rad)
-        py = cy + offset * math.sin(rad)
-        img.alpha_composite(petal, (int(px - petal.width/2), int(py - petal.height/2)))
-
-    # передние лепестки (ярче)
-    for i in range(n_petals):
-        ang_deg = 360 / n_petals * i
-        petal = make_petal(base_len, base_wid, MID_RED, text, font_small)
-        petal = petal.rotate(-ang_deg, expand=True, resample=Image.BICUBIC)
-        offset = 35 * progress
-        rad = math.radians(ang_deg - 90)
-        px = cx + offset * math.cos(rad)
-        py = cy + offset * math.sin(rad)
-        img.alpha_composite(petal, (int(px - petal.width/2), int(py - petal.height/2)))
-
-    # Центр цветка
-    cr = int(42 * progress + 4 * pulse)
-    if cr > 5:
-        core = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        ImageDraw.Draw(core).ellipse([cx-cr, cy-cr, cx+cr, cy+cr],
-                                      fill=BRIGHT_RED + (255,), outline=PINK + (255,), width=3)
-        img.alpha_composite(core)
-
-        f_core = load_font(12)
-        bb = draw.textbbox((0, 0), text, font=f_core)
-        tw, th = bb[2] - bb[0], bb[3] - bb[1]
-        draw.text((cx - tw/2, cy - th/2 - 2), text, font=f_core, fill=(255, 255, 255, 255))
-
-    return img.convert("RGB")
+    return np.array(pts, dtype=np.float32), norm(np.array(norms, dtype=np.float32))
 
 def make_gif(name, path):
-    name = name.strip()[:18]
-    text = f"я тебя люблю, {name}" if name else "я тебя люблю"
-    frames = [np.array(draw_frame(i, FRAMES, text)) for i in range(FRAMES)]
-    imageio.mimsave(path, frames, fps=15, loop=0)
+    text = TEXT if not name.strip() else f"{TEXT}, {name.strip()[:15]}"
+    pts, norms = build_flower_points()
+    font = load_font(FONT_SIZE)
+
+    frames = []
+    for f in range(FRAMES):
+        t = f / FRAMES
+        grow = min(1.0, t / 0.65)
+        grow = grow * grow * (3 - 2 * grow)
+        rot_y = t * 2 * math.pi * 0.5
+        rot_x = 0.55 + 0.06 * math.sin(t * 2 * math.pi)
+
+        img = Image.new("RGB", (W, H), (6, 2, 9))
+        draw = ImageDraw.Draw(img)
+        cx, cy = W / 2, H / 2 - 20
+        scale = 220 * (0.25 + 0.75 * grow)
+
+        # Поворот
+        ca, sa = math.cos(rot_y), math.sin(rot_y)
+        x = pts[:, 0] * ca + pts[:, 2] * sa
+        z = -pts[:, 0] * sa + pts[:, 2] * ca
+        y = pts[:, 1]
+        cb, sb = math.cos(rot_x), math.sin(rot_x)
+        y2 = y * cb - z * sb
+        z2 = y * sb + z * cb
+
+        persp = 1.0 / (1.0 + z2 * 0.4)
+        sx = cx + x * persp * scale
+        sy = cy + y2 * persp * scale
+
+        sh = shade(norms)
+        order = np.argsort(z2)[::-1]
+
+        for i in order:
+            if z2[i] < -0.7:
+                continue
+            b = float(sh[i])
+            r = int(140 + 115 * b)
+            g = int(15 + 75 * b)
+            bl = int(45 + 95 * b)
+            draw.text((sx[i], sy[i]), text, font=font,
+                      fill=(min(r, 255), min(g, 255), min(bl, 255)), anchor="mm")
+
+        # Свечение
+        glow = img.filter(ImageFilter.GaussianBlur(12))
+        glow = Image.eval(glow, lambda v: min(255, int(v * 0.7)))
+        img = Image.blend(img, glow, 0.35)
+
+        # Стебель и листья
+        draw = ImageDraw.Draw(img)
+        draw.line([(cx, cy + 40), (cx, H - 40)], fill=(40, 110, 50), width=6)
+        draw.ellipse([cx - 50, cy + 140, cx - 5, cy + 170], fill=(40, 110, 50))
+        draw.ellipse([cx + 5, cy + 175, cx + 50, cy + 205], fill=(40, 110, 50))
+
+        frames.append(np.array(img))
+
+    imageio.mimsave(path, frames, fps=14, loop=0)
     return path
